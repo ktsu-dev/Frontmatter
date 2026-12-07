@@ -1,6 +1,6 @@
-## v1.4.8-pre.2 (prerelease)
+## v1.4.8-pre.3 (prerelease)
 
-Changes since v1.4.8-pre.1:
+Changes since v1.4.8-pre.2:
 
-- Bump Polyfill from 11.4.5 to 12.0.0 (dependabot[bot])
+- Bump YamlDotNet from 18.1.0 to 18.1.1 (dependabot[bot])
 
