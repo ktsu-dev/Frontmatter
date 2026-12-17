@@ -1,6 +1,6 @@
-## v1.4.8-pre.3 (prerelease)
+## v1.4.8 (patch)
 
-Changes since v1.4.8-pre.2:
+Changes since v1.4.7:
 
-- Bump YamlDotNet from 18.1.0 to 18.1.1 (dependabot[bot])
+- ci: call the shared Update SDKs workflow instead of the inline script (#260) (matt-edmondson)
 
