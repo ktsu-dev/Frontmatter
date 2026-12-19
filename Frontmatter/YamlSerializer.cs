@@ -87,7 +87,8 @@ public static class YamlSerializer
 		.WithEventEmitter(next => new EdgeWhitespaceQuotingEventEmitter(next))
 		.WithTypeConverter(new InvariantScalarTypeConverter())
 		.WithTypeConverter(new JsonValueTypeConverter())
-		.WithTypeConverter(new DocumentScalarTypeConverter());
+		.WithTypeConverter(new DocumentScalarTypeConverter())
+		.WithTypeConverter(new QuotedDocumentScalarTypeConverter());
 
 	/// <summary>
 	/// Attempts to parse a YAML string into a dictionary object.
@@ -308,8 +309,14 @@ public static class YamlSerializer
 	/// written plain again rather than given YAML 1.1 quoting, so editing <c>flags</c> keeps its untouched
 	/// <c>draft: no</c> as written (#242).
 	/// </param>
+	/// <param name="quotedNestedStrings">
+	/// The paths of the nested strings the header wrote quoted, by top-level key (see
+	/// <see cref="FindQuotedNestedStrings"/>). When the caller left a mapping or list the header holds unchanged,
+	/// each such string is written quoted again if YAML 1.1 would read it plain as something else, so an
+	/// untouched <c>flags:</c> keeps its <c>draft: 'no'</c> a string for Jekyll and PyYAML (#263).
+	/// </param>
 	/// <returns>A string containing the serialized YAML.</returns>
-	internal static string SerializeValuesForDocument(Dictionary<string, object> input, IReadOnlyDictionary<string, object> documentValues, IReadOnlyDictionary<string, string>? quotedDocumentStrings = null, IReadOnlyDictionary<string, HashSet<string>>? plainDocumentScalars = null)
+	internal static string SerializeValuesForDocument(Dictionary<string, object> input, IReadOnlyDictionary<string, object> documentValues, IReadOnlyDictionary<string, string>? quotedDocumentStrings = null, IReadOnlyDictionary<string, HashSet<string>>? plainDocumentScalars = null, IReadOnlyDictionary<string, HashSet<string>>? quotedNestedStrings = null)
 	{
 		if (input == null || input.Count == 0)
 		{
@@ -343,6 +350,10 @@ public static class YamlSerializer
 			{
 				value = MarkDocumentScalars(value, documentValue, string.Empty, plainPaths)!;
 			}
+			else if (fromDocument)
+			{
+				value = MarkQuotedNestedStrings(property.Key, value, documentValues, quotedNestedStrings);
+			}
 
 			runIsFromDocument = fromDocument;
 			run[property.Key] = value;
@@ -360,12 +371,28 @@ public static class YamlSerializer
 	/// <param name="input">The dictionary to serialize.</param>
 	/// <param name="documentValues">The properties the document's headers held before they were rebuilt.</param>
 	/// <param name="quotedDocumentStrings">The strings the headers wrote as quoted scalars, by key.</param>
+	/// <param name="quotedNestedStrings">
+	/// The paths of the nested strings the headers wrote quoted, by top-level key (see
+	/// <see cref="FindQuotedNestedStrings"/>). Each one still at the same path under the same key keeps its quoting
+	/// when YAML 1.1 would read it plain as something else (#263).
+	/// </param>
 	/// <returns>A string containing the serialized YAML.</returns>
-	internal static string SerializeDocumentValues(Dictionary<string, object> input, IReadOnlyDictionary<string, object> documentValues, IReadOnlyDictionary<string, string> quotedDocumentStrings)
+	internal static string SerializeDocumentValues(Dictionary<string, object> input, IReadOnlyDictionary<string, object> documentValues, IReadOnlyDictionary<string, string> quotedDocumentStrings, IReadOnlyDictionary<string, HashSet<string>>? quotedNestedStrings = null)
 	{
 		if (input == null || input.Count == 0)
 		{
 			return string.Empty;
+		}
+
+		if (quotedNestedStrings != null && quotedNestedStrings.Count > 0)
+		{
+			Dictionary<string, object> marked = new(input.Count);
+			foreach (KeyValuePair<string, object> property in input)
+			{
+				marked[property.Key] = MarkQuotedNestedStrings(property.Key, property.Value, documentValues, quotedNestedStrings);
+			}
+
+			input = marked;
 		}
 
 		if (quotedDocumentStrings == null || quotedDocumentStrings.Count == 0)
@@ -455,7 +482,27 @@ public static class YamlSerializer
 	/// </remarks>
 	/// <param name="input">The YAML text of one block.</param>
 	/// <returns>The paths of the plain nested scalars, by top-level key.</returns>
-	internal static Dictionary<string, HashSet<string>> FindPlainNestedScalars(string input)
+	internal static Dictionary<string, HashSet<string>> FindPlainNestedScalars(string input) =>
+		FindNestedScalars(input, scalar => scalar.Style == ScalarStyle.Plain && scalar.Tag.IsEmpty);
+
+	/// <summary>
+	/// Finds the strings nested inside each top-level value of a YAML mapping that are written single- or
+	/// double-quoted with no explicit tag, by their path below that top-level key, as
+	/// <see cref="FindPlainNestedScalars"/> finds the plain ones.
+	/// </summary>
+	/// <param name="input">The YAML text of one block.</param>
+	/// <returns>The paths of the quoted nested strings, by top-level key.</returns>
+	internal static Dictionary<string, HashSet<string>> FindQuotedNestedStrings(string input) =>
+		FindNestedScalars(input, IsQuotedString);
+
+	/// <summary>
+	/// Finds the scalars nested inside each top-level value of a YAML mapping that a predicate selects, by their
+	/// path below that top-level key.
+	/// </summary>
+	/// <param name="input">The YAML text of one block.</param>
+	/// <param name="include">Selects the scalars to record.</param>
+	/// <returns>The paths of the selected nested scalars, by top-level key.</returns>
+	private static Dictionary<string, HashSet<string>> FindNestedScalars(string input, Func<Scalar, bool> include)
 	{
 		Dictionary<string, HashSet<string>> plain = new(StringComparer.Ordinal);
 		if (string.IsNullOrWhiteSpace(input))
@@ -480,7 +527,7 @@ public static class YamlSerializer
 				if (key != null && seen.Add(key) && parser.Current is MappingStart or SequenceStart)
 				{
 					HashSet<string> paths = new(StringComparer.Ordinal);
-					CollectPlainScalars(parser, string.Empty, paths);
+					CollectScalars(parser, string.Empty, paths, include);
 					plain[key] = paths;
 				}
 				else
@@ -498,14 +545,14 @@ public static class YamlSerializer
 	}
 
 	/// <summary>
-	/// Records the path of every plain, untagged scalar in the node the parser is at, and moves past the node.
+	/// Records the path of every scalar a predicate selects in the node the parser is at, and moves past the node.
 	/// </summary>
-	private static void CollectPlainScalars(IParser parser, string path, HashSet<string> paths)
+	private static void CollectScalars(IParser parser, string path, HashSet<string> paths, Func<Scalar, bool> include)
 	{
 		switch (parser.Current)
 		{
 			case Scalar scalar:
-				if (scalar.Style == ScalarStyle.Plain && scalar.Tag.IsEmpty)
+				if (include(scalar))
 				{
 					paths.Add(path);
 				}
@@ -516,7 +563,7 @@ public static class YamlSerializer
 				parser.MoveNext();
 				for (int index = 0; !parser.TryConsume<SequenceEnd>(out _); index++)
 				{
-					CollectPlainScalars(parser, path + IndexSegment(index), paths);
+					CollectScalars(parser, path + IndexSegment(index), paths, include);
 				}
 
 				break;
@@ -529,7 +576,7 @@ public static class YamlSerializer
 					parser.SkipThisAndNestedEvents();
 					if (key != null && seen.Add(key))
 					{
-						CollectPlainScalars(parser, path + KeySegment(key), paths);
+						CollectScalars(parser, path + KeySegment(key), paths, include);
 					}
 					else
 					{
@@ -571,21 +618,59 @@ public static class YamlSerializer
 	/// <param name="path">The path of both values below their top-level key.</param>
 	/// <param name="plainPaths">The paths below that key of the scalars the document wrote plain.</param>
 	/// <returns>The value to write.</returns>
-	private static object? MarkDocumentScalars(object? value, object? documentValue, string path, HashSet<string> plainPaths)
+	private static object? MarkDocumentScalars(object? value, object? documentValue, string path, HashSet<string> plainPaths) =>
+		MarkUnchangedStrings(value, documentValue, path, (text, textPath) =>
+			plainPaths.Contains(textPath) && IsWrittenPlainFromDocument(text) ? new DocumentScalar(text) : null);
+
+	/// <summary>
+	/// Returns a top-level value with each string inside it that the document holds at the same path under the
+	/// same key, and wrote quoted, replaced by a <see cref="QuotedDocumentScalar"/> when YAML 1.1 would read it
+	/// plain as something else, so the document serializer keeps it a string for YAML 1.1 readers (#263). The
+	/// mappings and lists on the way are copied; the caller's value is not changed.
+	/// </summary>
+	/// <param name="key">The top-level key.</param>
+	/// <param name="value">The value about to be written.</param>
+	/// <param name="documentValues">The properties the document's header holds.</param>
+	/// <param name="quotedNestedStrings">The paths of the quoted nested strings, by top-level key.</param>
+	/// <returns>The value to write.</returns>
+	private static object MarkQuotedNestedStrings(string key, object value, IReadOnlyDictionary<string, object> documentValues, IReadOnlyDictionary<string, HashSet<string>>? quotedNestedStrings)
+	{
+		if (value is string
+			|| quotedNestedStrings == null
+			|| !quotedNestedStrings.TryGetValue(key, out HashSet<string>? quotedPaths)
+			|| quotedPaths.Count == 0
+			|| !documentValues.TryGetValue(key, out object? documentValue))
+		{
+			return value;
+		}
+
+		return MarkUnchangedStrings(value, documentValue, string.Empty, (text, textPath) =>
+			quotedPaths.Contains(textPath) && NeedsYaml11Quoting(text) ? new QuotedDocumentScalar(text) : null)!;
+	}
+
+	/// <summary>
+	/// Returns a value with each string inside it that equals the document's string at the same path replaced by
+	/// what <paramref name="mark"/> returns for it, or kept when that is null. The mappings and lists on the way
+	/// are copied; the caller's value is not changed.
+	/// </summary>
+	/// <param name="value">The value about to be written.</param>
+	/// <param name="documentValue">The document's value at the same path.</param>
+	/// <param name="path">The path of both values below their top-level key.</param>
+	/// <param name="mark">Gives the replacement for an unchanged string and its path, or null to keep it.</param>
+	/// <returns>The value to write.</returns>
+	private static object? MarkUnchangedStrings(object? value, object? documentValue, string path, Func<string, string, object?> mark)
 	{
 		switch (value)
 		{
 			case string text when documentValue is string documentText
-				&& string.Equals(text, documentText, StringComparison.Ordinal)
-				&& plainPaths.Contains(path)
-				&& IsWrittenPlainFromDocument(text):
-				return new DocumentScalar(text);
+				&& string.Equals(text, documentText, StringComparison.Ordinal):
+				return mark(text, path) ?? text;
 			case IDictionary<string, object> mapping when documentValue is IDictionary<string, object> documentMapping:
 				Dictionary<string, object> markedMapping = new(mapping.Count);
 				foreach (KeyValuePair<string, object> entry in mapping)
 				{
 					markedMapping[entry.Key] = documentMapping.TryGetValue(entry.Key, out object? documentEntry)
-						? MarkDocumentScalars(entry.Value, documentEntry, path + KeySegment(entry.Key), plainPaths)!
+						? MarkUnchangedStrings(entry.Value, documentEntry, path + KeySegment(entry.Key), mark)!
 						: entry.Value;
 				}
 
@@ -595,7 +680,7 @@ public static class YamlSerializer
 				for (int index = 0; index < list.Count; index++)
 				{
 					markedList.Add(index < documentList.Count
-						? MarkDocumentScalars(list[index], documentList[index], path + IndexSegment(index), plainPaths)!
+						? MarkUnchangedStrings(list[index], documentList[index], path + IndexSegment(index), mark)!
 						: list[index]);
 				}
 
@@ -604,6 +689,14 @@ public static class YamlSerializer
 				return value;
 		}
 	}
+
+	/// <summary>
+	/// Reports whether the document serializer writes a string plain while the caller serializer quotes it,
+	/// which is the case for text YAML 1.1 reads as a boolean or number, such as <c>no</c> or <c>12:30</c>.
+	/// </summary>
+	private static bool NeedsYaml11Quoting(string text) =>
+		IsWrittenPlainFromDocument(text)
+		&& !string.Equals(CallerValueSerializer.Serialize(text).TrimEnd('\r', '\n'), text, StringComparison.Ordinal);
 
 	/// <summary>
 	/// Reports whether the document serializer writes a string as a plain scalar of the same text, which is how
@@ -1368,6 +1461,28 @@ public static class YamlSerializer
 
 		public void WriteYaml(IEmitter emitter, object? value, Type type, ObjectSerializer serializer) =>
 			emitter.Emit(new Scalar(null, null, ((DocumentScalar)value!).Text, ScalarStyle.Plain, true, false));
+	}
+
+	/// <summary>
+	/// A string read from a document's quoted scalar that YAML 1.1 would read as something else if it were
+	/// written plain, inside a value written as the document wrote it (#263).
+	/// </summary>
+	/// <param name="Text">The string.</param>
+	private sealed record QuotedDocumentScalar(string Text);
+
+	/// <summary>
+	/// Writes a <see cref="QuotedDocumentScalar"/> double-quoted, as the caller serializer writes such a string.
+	/// </summary>
+	private sealed class QuotedDocumentScalarTypeConverter : IYamlTypeConverter
+	{
+		public bool Accepts(Type type) => type == typeof(QuotedDocumentScalar);
+
+		// The converter is registered on the serializer only; reading never produces this type.
+		public object? ReadYaml(IParser parser, Type type, ObjectDeserializer rootDeserializer) =>
+			throw new NotSupportedException("This converter only writes values.");
+
+		public void WriteYaml(IEmitter emitter, object? value, Type type, ObjectSerializer serializer) =>
+			emitter.Emit(new Scalar(null, null, ((QuotedDocumentScalar)value!).Text, ScalarStyle.DoubleQuoted, false, true));
 	}
 
 	/// <summary>
