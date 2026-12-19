@@ -1196,11 +1196,14 @@ public static class YamlSerializer
 	}
 
 	/// <summary>
-	/// Double-quotes any string that starts or ends with whitespace, or that holds a carriage return or
-	/// NEL. YAML strips edge whitespace from a plain scalar, and <c>WithQuotingNecessaryStrings</c> does not
-	/// quote a string that ends in a tab. A string with <c>\r</c> or U+0085 would otherwise be written as a
-	/// block scalar, whose line breaks all read back as <c>\n</c>. Without this the value would come back
-	/// changed on the next read.
+	/// Double-quotes any string that starts or ends with whitespace, or that holds a carriage return, NEL,
+	/// LINE SEPARATOR or PARAGRAPH SEPARATOR. YAML strips edge whitespace from a plain scalar, and
+	/// <c>WithQuotingNecessaryStrings</c> does not quote a string that ends in a tab. A string with <c>\r</c> or
+	/// U+0085 would otherwise be written as a block scalar, whose line breaks all read back as <c>\n</c>. A
+	/// string with U+2028 or U+2029 would be written as a block scalar holding the raw separator, which YAML 1.2
+	/// readers such as js-yaml do not take for a line break, so they read the next line's indentation into the
+	/// value (#265). Double-quoted, the separators are written as the <c>\L</c> and <c>\P</c> escapes. Without this
+	/// the value would come back changed on the next read.
 	/// </summary>
 	/// <remarks>
 	/// It also double-quotes strings that a reader would not take for strings although
@@ -1213,7 +1216,7 @@ public static class YamlSerializer
 	/// </remarks>
 	private sealed class EdgeWhitespaceQuotingEventEmitter(IEventEmitter nextEmitter) : ChainedEventEmitter(nextEmitter)
 	{
-		private static readonly char[] NormalizedLineBreaks = ['\r', '\u0085'];
+		private static readonly char[] NormalizedLineBreaks = ['\r', '\u0085', '\u2028', '\u2029'];
 
 		/// <summary>
 		/// The YAML 1.2 core schema's float pattern, without the <c>.inf</c> and <c>.nan</c> spellings, which
