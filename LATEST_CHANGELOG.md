@@ -1,6 +1,7 @@
-## v1.4.9-pre.1 (prerelease)
+## v1.4.9 (patch)
 
 Changes since v1.4.8:
 
-- Bump the ktsu group with 11 updates (dependabot[bot])
+- [patch] Double-quote strings holding U+2028 or U+2029 so they are written as escapes (Claude)
+- Keep quoted nested strings quoted when their mapping or list is unchanged (Claude)
 
