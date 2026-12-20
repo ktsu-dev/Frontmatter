@@ -53,4 +53,46 @@ public class LineBreakRoundTripTests
 
 		Assert.IsFalse(yaml.Contains('"'), yaml);
 	}
+
+	/// <summary>
+	/// #265: YamlDotNet writes U+2028 and U+2029 raw inside a block scalar, but a YAML 1.2 reader such as js-yaml
+	/// does not take them for line breaks, so it reads the next line's indentation into the value.
+	/// </summary>
+	[TestMethod]
+	[DataRow("Part one\u2028Part two", "\"Part one\\LPart two\"", DisplayName = "LS")]
+	[DataRow("Part one\u2029Part two", "\"Part one\\PPart two\"", DisplayName = "PS")]
+	[DataRow("a\u2028b\nc", "\"a\\Lb\\nc\"", DisplayName = "LS and LF")]
+	[DataRow("a\nb\u2029c", "\"a\\nb\\Pc\"", DisplayName = "LF and PS")]
+	public void AddFrontmatter_ValueWithLineOrParagraphSeparator_IsDoubleQuoted(string value, string expected)
+	{
+		string document = Frontmatter.AddFrontmatter("Body\n", new Dictionary<string, object> { ["title"] = value });
+
+		Assert.AreEqual($"---\ntitle: {expected}\n---\nBody\n", document);
+		Assert.AreEqual(value, Frontmatter.ExtractFrontmatter(document)!["title"]);
+	}
+
+	[TestMethod]
+	[DataRow("Part one\u2028Part two", "\"Part one\\LPart two\"", DisplayName = "LS")]
+	[DataRow("Part one\u2029Part two", "\"Part one\\PPart two\"", DisplayName = "PS")]
+	[DataRow("a\u2028b\nc", "\"a\\Lb\\nc\"", DisplayName = "LS and LF")]
+	public void ReplaceFrontmatter_ValueWithLineOrParagraphSeparator_IsDoubleQuoted(string value, string expected)
+	{
+		string document = Frontmatter.ReplaceFrontmatter("---\ntitle: Old\n---\nBody\n", new Dictionary<string, object> { ["title"] = value });
+
+		Assert.AreEqual($"---\ntitle: {expected}\n---\nBody\n", document);
+		Assert.AreEqual(value, Frontmatter.ExtractFrontmatter(document)!["title"]);
+	}
+
+	[TestMethod]
+	[DataRow("\"Part one\\LPart two\"", "Part one\u2028Part two", DisplayName = "LS")]
+	[DataRow("\"Part one\\PPart two\"", "Part one\u2029Part two", DisplayName = "PS")]
+	public void CombineFrontmatter_EscapedLineOrParagraphSeparator_StaysEscaped(string written, string value)
+	{
+		string input = $"---\ntitle: {written}\n---\nBody\n";
+
+		string combined = Frontmatter.CombineFrontmatter(input, FrontmatterNaming.AsIs, FrontmatterOrder.AsIs, FrontmatterMergeStrategy.None);
+
+		Assert.AreEqual(input, combined);
+		Assert.AreEqual(value, Frontmatter.ExtractFrontmatter(combined)!["title"]);
+	}
 }
