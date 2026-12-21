@@ -1,7 +1,7 @@
-## v1.4.9 (patch)
+## v1.4.10-pre.1 (prerelease)
 
-Changes since v1.4.8:
+Changes since v1.4.9:
 
-- [patch] Double-quote strings holding U+2028 or U+2029 so they are written as escapes (Claude)
-- Keep quoted nested strings quoted when their mapping or list is unchanged (Claude)
+- Bump YamlDotNet from 18.1.1 to 18.1.2 (dependabot[bot])
+- Bump the ktsu group with 2 updates (dependabot[bot])
 
