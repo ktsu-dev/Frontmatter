@@ -228,13 +228,14 @@ public static class YamlSerializer
 	/// </summary>
 	/// <param name="serializer">The serializer to write with.</param>
 	/// <param name="input">The properties to serialize.</param>
+	/// <param name="plainKeys">The keys the document wrote plain, by top-level key; see <see cref="Write"/>.</param>
 	/// <returns>A string containing the serialized YAML.</returns>
 	/// <exception cref="ArgumentException">Thrown when a value contains itself.</exception>
-	private static string Serialize(ISerializer serializer, Dictionary<string, object> input)
+	private static string Serialize(ISerializer serializer, Dictionary<string, object> input, IReadOnlyDictionary<string, HashSet<string>>? plainKeys = null)
 	{
 		try
 		{
-			return Write(serializer, input);
+			return Write(serializer, input, plainKeys);
 		}
 		catch (MaximumRecursionLevelReachedException ex)
 		{
@@ -256,11 +257,21 @@ public static class YamlSerializer
 	/// </remarks>
 	/// <param name="serializer">The serializer to write with.</param>
 	/// <param name="input">The value to serialize.</param>
+	/// <param name="plainKeys">
+	/// The keys the document wrote plain, by top-level key (see <see cref="FindPlainKeys"/>), which are written
+	/// plain again; null to write every key the way the serializer chooses.
+	/// </param>
 	/// <returns>A string containing the serialized YAML.</returns>
-	private static string Write(ISerializer serializer, object input)
+	private static string Write(ISerializer serializer, object input, IReadOnlyDictionary<string, HashSet<string>>? plainKeys = null)
 	{
 		using StringWriter writer = new(CultureInfo.InvariantCulture);
-		serializer.Serialize(new SupplementaryCharacterEmitter(new Emitter(writer)), input);
+		IEmitter emitter = new SupplementaryCharacterEmitter(new Emitter(writer));
+		if (plainKeys != null && plainKeys.Count > 0)
+		{
+			emitter = new PlainDocumentKeyEmitter(emitter, plainKeys);
+		}
+
+		serializer.Serialize(emitter, input);
 		return SupplementaryCharacterEmitter.Decode(writer.ToString());
 	}
 
@@ -315,8 +326,12 @@ public static class YamlSerializer
 	/// each such string is written quoted again if YAML 1.1 would read it plain as something else, so an
 	/// untouched <c>flags:</c> keeps its <c>draft: 'no'</c> a string for Jekyll and PyYAML (#263).
 	/// </param>
+	/// <param name="plainKeys">
+	/// The keys the document wrote plain, by top-level key (see <see cref="FindPlainKeys"/>). Each is written plain
+	/// again, so a plain <c>2024:</c> key stays an integer key for YAML readers rather than becoming <c>"2024":</c> (#251).
+	/// </param>
 	/// <returns>A string containing the serialized YAML.</returns>
-	internal static string SerializeValuesForDocument(Dictionary<string, object> input, IReadOnlyDictionary<string, object> documentValues, IReadOnlyDictionary<string, string>? quotedDocumentStrings = null, IReadOnlyDictionary<string, HashSet<string>>? plainDocumentScalars = null, IReadOnlyDictionary<string, HashSet<string>>? quotedNestedStrings = null)
+	internal static string SerializeValuesForDocument(Dictionary<string, object> input, IReadOnlyDictionary<string, object> documentValues, IReadOnlyDictionary<string, string>? quotedDocumentStrings = null, IReadOnlyDictionary<string, HashSet<string>>? plainDocumentScalars = null, IReadOnlyDictionary<string, HashSet<string>>? quotedNestedStrings = null, IReadOnlyDictionary<string, HashSet<string>>? plainKeys = null)
 	{
 		if (input == null || input.Count == 0)
 		{
@@ -338,7 +353,7 @@ public static class YamlSerializer
 				&& !WasQuotedInDocument(property.Key, property.Value, documentValues, quotedDocumentStrings);
 			if (run.Count > 0 && fromDocument != runIsFromDocument)
 			{
-				yaml.Append(Serialize(runIsFromDocument ? Serializer : CallerValueSerializer, run));
+				yaml.Append(Serialize(runIsFromDocument ? Serializer : CallerValueSerializer, run, plainKeys));
 				run = [];
 			}
 
@@ -359,7 +374,7 @@ public static class YamlSerializer
 			run[property.Key] = value;
 		}
 
-		yaml.Append(Serialize(runIsFromDocument ? Serializer : CallerValueSerializer, run));
+		yaml.Append(Serialize(runIsFromDocument ? Serializer : CallerValueSerializer, run, plainKeys));
 		return yaml.ToString();
 	}
 
@@ -376,8 +391,12 @@ public static class YamlSerializer
 	/// <see cref="FindQuotedNestedStrings"/>). Each one still at the same path under the same key keeps its quoting
 	/// when YAML 1.1 would read it plain as something else (#263).
 	/// </param>
+	/// <param name="plainKeys">
+	/// The keys the document wrote plain, by top-level key (see <see cref="FindPlainKeys"/>). Each is written plain
+	/// again, so a plain <c>2024:</c> key stays an integer key for YAML readers rather than becoming <c>"2024":</c> (#251).
+	/// </param>
 	/// <returns>A string containing the serialized YAML.</returns>
-	internal static string SerializeDocumentValues(Dictionary<string, object> input, IReadOnlyDictionary<string, object> documentValues, IReadOnlyDictionary<string, string> quotedDocumentStrings, IReadOnlyDictionary<string, HashSet<string>>? quotedNestedStrings = null)
+	internal static string SerializeDocumentValues(Dictionary<string, object> input, IReadOnlyDictionary<string, object> documentValues, IReadOnlyDictionary<string, string> quotedDocumentStrings, IReadOnlyDictionary<string, HashSet<string>>? quotedNestedStrings = null, IReadOnlyDictionary<string, HashSet<string>>? plainKeys = null)
 	{
 		if (input == null || input.Count == 0)
 		{
@@ -397,7 +416,7 @@ public static class YamlSerializer
 
 		if (quotedDocumentStrings == null || quotedDocumentStrings.Count == 0)
 		{
-			return Write(Serializer, input);
+			return Write(Serializer, input, plainKeys);
 		}
 
 		System.Text.StringBuilder yaml = new();
@@ -408,7 +427,7 @@ public static class YamlSerializer
 			bool quoted = WasQuotedInDocument(property.Key, property.Value, documentValues, quotedDocumentStrings);
 			if (run.Count > 0 && quoted != runIsQuoted)
 			{
-				yaml.Append(Write(runIsQuoted ? CallerValueSerializer : Serializer, run));
+				yaml.Append(Write(runIsQuoted ? CallerValueSerializer : Serializer, run, plainKeys));
 				run = [];
 			}
 
@@ -416,7 +435,7 @@ public static class YamlSerializer
 			run[property.Key] = property.Value;
 		}
 
-		yaml.Append(Write(runIsQuoted ? CallerValueSerializer : Serializer, run));
+		yaml.Append(Write(runIsQuoted ? CallerValueSerializer : Serializer, run, plainKeys));
 		return yaml.ToString();
 	}
 
@@ -484,6 +503,118 @@ public static class YamlSerializer
 	/// <returns>The paths of the plain nested scalars, by top-level key.</returns>
 	internal static Dictionary<string, HashSet<string>> FindPlainNestedScalars(string input) =>
 		FindNestedScalars(input, scalar => scalar.Style == ScalarStyle.Plain && scalar.Tag.IsEmpty);
+
+	/// <summary>
+	/// Finds the mapping keys a YAML mapping writes plain with no explicit tag, by top-level key, so a rewritten
+	/// header can write them plain again (#251). The parsed dictionary holds every key as a string, so without
+	/// this a plain <c>2024:</c>, <c>true:</c> or <c>null:</c> key would come back quoted, and YAML readers would
+	/// see a string key where the document had an integer, boolean or null one.
+	/// </summary>
+	/// <remarks>
+	/// The set for a top-level key holds <see cref="string.Empty"/> when that key itself is written plain, and the
+	/// path of the value under each plain key nested inside its value, built as <see cref="FindPlainNestedScalars"/>
+	/// builds its paths. Only the first occurrence of a key counts, as <see cref="TryParseYamlObject"/> keeps only
+	/// that one. Text that does not parse as a mapping yields no keys.
+	/// </remarks>
+	/// <param name="input">The YAML text of one block.</param>
+	/// <returns>The plain keys, by top-level key.</returns>
+	internal static Dictionary<string, HashSet<string>> FindPlainKeys(string input)
+	{
+		Dictionary<string, HashSet<string>> plain = new(StringComparer.Ordinal);
+		if (string.IsNullOrWhiteSpace(input))
+		{
+			return plain;
+		}
+
+		try
+		{
+			Parser parser = new(new StringReader(input));
+			parser.Consume<StreamStart>();
+			if (!parser.TryConsume<DocumentStart>(out _) || !parser.TryConsume<MappingStart>(out _))
+			{
+				return plain;
+			}
+
+			HashSet<string> seen = new(StringComparer.Ordinal);
+			while (!parser.TryConsume<MappingEnd>(out _))
+			{
+				Scalar? keyScalar = parser.Current is Scalar scalar && !IsPlainMergeKey(scalar) ? scalar : null;
+				parser.SkipThisAndNestedEvents();
+				if (keyScalar != null && seen.Add(keyScalar.Value))
+				{
+					HashSet<string> paths = new(StringComparer.Ordinal);
+					if (IsPlainKey(keyScalar))
+					{
+						paths.Add(string.Empty);
+					}
+
+					CollectPlainKeys(parser, string.Empty, paths);
+					plain[keyScalar.Value] = paths;
+				}
+				else
+				{
+					parser.SkipThisAndNestedEvents();
+				}
+			}
+		}
+		catch (YamlException)
+		{
+			plain.Clear();
+		}
+
+		return plain;
+	}
+
+	/// <summary>
+	/// Records the path of the value under every plain key nested in the node the parser is at, and moves past the node.
+	/// </summary>
+	private static void CollectPlainKeys(IParser parser, string path, HashSet<string> paths)
+	{
+		switch (parser.Current)
+		{
+			case SequenceStart:
+				parser.MoveNext();
+				for (int index = 0; !parser.TryConsume<SequenceEnd>(out _); index++)
+				{
+					CollectPlainKeys(parser, path + IndexSegment(index), paths);
+				}
+
+				break;
+			case MappingStart:
+				parser.MoveNext();
+				HashSet<string> seen = new(StringComparer.Ordinal);
+				while (!parser.TryConsume<MappingEnd>(out _))
+				{
+					Scalar? keyScalar = parser.Current is Scalar scalar && !IsPlainMergeKey(scalar) ? scalar : null;
+					parser.SkipThisAndNestedEvents();
+					if (keyScalar != null && seen.Add(keyScalar.Value))
+					{
+						string valuePath = path + KeySegment(keyScalar.Value);
+						if (IsPlainKey(keyScalar))
+						{
+							paths.Add(valuePath);
+						}
+
+						CollectPlainKeys(parser, valuePath, paths);
+					}
+					else
+					{
+						parser.SkipThisAndNestedEvents();
+					}
+				}
+
+				break;
+			default:
+				// A scalar has no keys, and an alias's keys were written at its anchor, not here.
+				parser.SkipThisAndNestedEvents();
+				break;
+		}
+	}
+
+	/// <summary>
+	/// Reports whether a key scalar is written plain with no explicit tag.
+	/// </summary>
+	private static bool IsPlainKey(Scalar scalar) => scalar.Style == ScalarStyle.Plain && scalar.Tag.IsEmpty;
 
 	/// <summary>
 	/// Finds the strings nested inside each top-level value of a YAML mapping that are written single- or
@@ -1331,6 +1462,112 @@ public static class YamlSerializer
 
 		private static bool IsNonStringLookalike(string text) =>
 			text is "=" or MergeKey || Yaml12Float.IsMatch(text);
+	}
+
+	/// <summary>
+	/// Writes plain each mapping key the document wrote plain (#251). The serializer sees every key as a string
+	/// and quotes one that would otherwise read as a number, boolean or null, such as <c>2024</c> or <c>true</c>,
+	/// which turns a key the document meant as an integer or boolean into a string.
+	/// </summary>
+	/// <remarks>
+	/// The emitter follows the mappings and sequences being written to know where each key is, as the path
+	/// <see cref="FindPlainKeys"/> records for it. A key the document did not write, such as a string key a
+	/// caller adds, keeps the serializer's quoting.
+	/// </remarks>
+	private sealed class PlainDocumentKeyEmitter(IEmitter inner, IReadOnlyDictionary<string, HashSet<string>> plainKeys) : IEmitter
+	{
+		private readonly Stack<Frame> frames = new();
+
+		public void Emit(ParsingEvent @event)
+		{
+			switch (@event)
+			{
+				case MappingStart or SequenceStart:
+				{
+					(string? topKey, string? path) = Advance(null);
+					frames.Push(new Frame(@event is MappingStart, topKey, path));
+					break;
+				}
+
+				case MappingEnd or SequenceEnd:
+					frames.Pop();
+					break;
+				case Scalar scalar:
+					Advance(scalar);
+					if (frames.Count > 0
+						&& frames.Peek() is { IsMapping: true, ExpectKey: false, ValueTopKey: string valueTopKey, ValuePath: string valuePath } parent
+						&& parent.LastKey == scalar
+						&& scalar.Style != ScalarStyle.Plain
+						&& plainKeys.TryGetValue(valueTopKey, out HashSet<string>? paths)
+						&& paths.Contains(valuePath))
+					{
+						@event = new Scalar(scalar.Anchor, TagName.Empty, scalar.Value, ScalarStyle.Plain, true, false, scalar.Start, scalar.End);
+					}
+
+					break;
+				default:
+					break;
+			}
+
+			inner.Emit(@event);
+		}
+
+		/// <summary>
+		/// Moves past one node in the collection being written, and returns where that node is.
+		/// </summary>
+		/// <param name="scalar">The node when it is a scalar; null for a mapping or sequence.</param>
+		/// <returns>The top-level key the node is under and its path below it; nulls when unknown.</returns>
+		private (string? TopKey, string? Path) Advance(Scalar? scalar)
+		{
+			if (frames.Count == 0)
+			{
+				return (null, null);
+			}
+
+			Frame parent = frames.Peek();
+			if (!parent.IsMapping)
+			{
+				string? path = parent.Path is null ? null : parent.Path + IndexSegment(parent.Index);
+				parent.Index++;
+				return (parent.TopKey, path);
+			}
+
+			if (!parent.ExpectKey)
+			{
+				parent.ExpectKey = true;
+				return (parent.ValueTopKey, parent.ValuePath);
+			}
+
+			// A key: the value after it is at the key's path. A complex key has no path.
+			parent.ExpectKey = false;
+			parent.LastKey = scalar;
+			if (scalar is null)
+			{
+				(parent.ValueTopKey, parent.ValuePath) = (null, null);
+			}
+			else if (frames.Count == 1)
+			{
+				(parent.ValueTopKey, parent.ValuePath) = (scalar.Value, string.Empty);
+			}
+			else
+			{
+				(parent.ValueTopKey, parent.ValuePath) = (parent.TopKey, parent.Path is null ? null : parent.Path + KeySegment(scalar.Value));
+			}
+
+			return (null, null);
+		}
+
+		private sealed class Frame(bool isMapping, string? topKey, string? path)
+		{
+			public bool IsMapping { get; } = isMapping;
+			public string? TopKey { get; } = topKey;
+			public string? Path { get; } = path;
+			public bool ExpectKey { get; set; } = true;
+			public int Index { get; set; }
+			public Scalar? LastKey { get; set; }
+			public string? ValueTopKey { get; set; }
+			public string? ValuePath { get; set; }
+		}
 	}
 
 	/// <summary>
