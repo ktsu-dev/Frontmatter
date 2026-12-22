@@ -518,98 +518,18 @@ public static class YamlSerializer
 	/// </remarks>
 	/// <param name="input">The YAML text of one block.</param>
 	/// <returns>The plain keys, by top-level key.</returns>
-	internal static Dictionary<string, HashSet<string>> FindPlainKeys(string input)
-	{
-		Dictionary<string, HashSet<string>> plain = new(StringComparer.Ordinal);
-		if (string.IsNullOrWhiteSpace(input))
+	internal static Dictionary<string, HashSet<string>> FindPlainKeys(string input) =>
+		FindByTopLevelKey(input, (keyScalar, parser) =>
 		{
-			return plain;
-		}
-
-		try
-		{
-			Parser parser = new(new StringReader(input));
-			parser.Consume<StreamStart>();
-			if (!parser.TryConsume<DocumentStart>(out _) || !parser.TryConsume<MappingStart>(out _))
+			HashSet<string> paths = new(StringComparer.Ordinal);
+			if (IsPlainKey(keyScalar))
 			{
-				return plain;
+				paths.Add(string.Empty);
 			}
 
-			HashSet<string> seen = new(StringComparer.Ordinal);
-			while (!parser.TryConsume<MappingEnd>(out _))
-			{
-				Scalar? keyScalar = parser.Current is Scalar scalar && !IsPlainMergeKey(scalar) ? scalar : null;
-				parser.SkipThisAndNestedEvents();
-				if (keyScalar != null && seen.Add(keyScalar.Value))
-				{
-					HashSet<string> paths = new(StringComparer.Ordinal);
-					if (IsPlainKey(keyScalar))
-					{
-						paths.Add(string.Empty);
-					}
-
-					CollectPlainKeys(parser, string.Empty, paths);
-					plain[keyScalar.Value] = paths;
-				}
-				else
-				{
-					parser.SkipThisAndNestedEvents();
-				}
-			}
-		}
-		catch (YamlException)
-		{
-			plain.Clear();
-		}
-
-		return plain;
-	}
-
-	/// <summary>
-	/// Records the path of the value under every plain key nested in the node the parser is at, and moves past the node.
-	/// </summary>
-	private static void CollectPlainKeys(IParser parser, string path, HashSet<string> paths)
-	{
-		switch (parser.Current)
-		{
-			case SequenceStart:
-				parser.MoveNext();
-				for (int index = 0; !parser.TryConsume<SequenceEnd>(out _); index++)
-				{
-					CollectPlainKeys(parser, path + IndexSegment(index), paths);
-				}
-
-				break;
-			case MappingStart:
-				parser.MoveNext();
-				HashSet<string> seen = new(StringComparer.Ordinal);
-				while (!parser.TryConsume<MappingEnd>(out _))
-				{
-					Scalar? keyScalar = parser.Current is Scalar scalar && !IsPlainMergeKey(scalar) ? scalar : null;
-					parser.SkipThisAndNestedEvents();
-					if (keyScalar != null && seen.Add(keyScalar.Value))
-					{
-						string valuePath = path + KeySegment(keyScalar.Value);
-						if (IsPlainKey(keyScalar))
-						{
-							paths.Add(valuePath);
-						}
-
-						CollectPlainKeys(parser, valuePath, paths);
-					}
-					else
-					{
-						parser.SkipThisAndNestedEvents();
-					}
-				}
-
-				break;
-			default:
-				// A scalar has no keys, and an alias's keys were written at its anchor, not here.
-				parser.SkipThisAndNestedEvents();
-				break;
-		}
-	}
+			CollectScalars(parser, string.Empty, paths, _ => false, IsPlainKey);
+			return paths;
+		});
 
 	/// <summary>
 	/// Reports whether a key scalar is written plain with no explicit tag.
@@ -633,12 +553,37 @@ public static class YamlSerializer
 	/// <param name="input">The YAML text of one block.</param>
 	/// <param name="include">Selects the scalars to record.</param>
 	/// <returns>The paths of the selected nested scalars, by top-level key.</returns>
-	private static Dictionary<string, HashSet<string>> FindNestedScalars(string input, Func<Scalar, bool> include)
+	private static Dictionary<string, HashSet<string>> FindNestedScalars(string input, Func<Scalar, bool> include) =>
+		FindByTopLevelKey(input, (_, parser) =>
+		{
+			if (parser.Current is not (MappingStart or SequenceStart))
+			{
+				parser.SkipThisAndNestedEvents();
+				return null;
+			}
+
+			HashSet<string> paths = new(StringComparer.Ordinal);
+			CollectScalars(parser, string.Empty, paths, include);
+			return paths;
+		});
+
+	/// <summary>
+	/// Collects a set of paths for the value under each top-level key of a YAML mapping. Only the first
+	/// occurrence of a key counts, as <see cref="TryParseYamlObject"/> keeps only that one, and the plain merge
+	/// key is skipped. Text that does not parse as a mapping yields no keys.
+	/// </summary>
+	/// <param name="input">The YAML text of one block.</param>
+	/// <param name="collect">
+	/// Given a top-level key and the parser at its value, moves past the value and returns its paths, or null to
+	/// record nothing for the key.
+	/// </param>
+	/// <returns>The collected paths, by top-level key.</returns>
+	private static Dictionary<string, HashSet<string>> FindByTopLevelKey(string input, Func<Scalar, IParser, HashSet<string>?> collect)
 	{
-		Dictionary<string, HashSet<string>> plain = new(StringComparer.Ordinal);
+		Dictionary<string, HashSet<string>> found = new(StringComparer.Ordinal);
 		if (string.IsNullOrWhiteSpace(input))
 		{
-			return plain;
+			return found;
 		}
 
 		try
@@ -647,19 +592,21 @@ public static class YamlSerializer
 			parser.Consume<StreamStart>();
 			if (!parser.TryConsume<DocumentStart>(out _) || !parser.TryConsume<MappingStart>(out _))
 			{
-				return plain;
+				return found;
 			}
 
 			HashSet<string> seen = new(StringComparer.Ordinal);
 			while (!parser.TryConsume<MappingEnd>(out _))
 			{
-				string? key = parser.Current is Scalar keyScalar && !IsPlainMergeKey(keyScalar) ? keyScalar.Value : null;
+				Scalar? keyScalar = parser.Current is Scalar scalar && !IsPlainMergeKey(scalar) ? scalar : null;
 				parser.SkipThisAndNestedEvents();
-				if (key != null && seen.Add(key) && parser.Current is MappingStart or SequenceStart)
+				if (keyScalar != null && seen.Add(keyScalar.Value))
 				{
-					HashSet<string> paths = new(StringComparer.Ordinal);
-					CollectScalars(parser, string.Empty, paths, include);
-					plain[key] = paths;
+					HashSet<string>? paths = collect(keyScalar, parser);
+					if (paths != null)
+					{
+						found[keyScalar.Value] = paths;
+					}
 				}
 				else
 				{
@@ -669,16 +616,21 @@ public static class YamlSerializer
 		}
 		catch (YamlException)
 		{
-			plain.Clear();
+			found.Clear();
 		}
 
-		return plain;
+		return found;
 	}
 
 	/// <summary>
 	/// Records the path of every scalar a predicate selects in the node the parser is at, and moves past the node.
 	/// </summary>
-	private static void CollectScalars(IParser parser, string path, HashSet<string> paths, Func<Scalar, bool> include)
+	/// <param name="parser">The parser, at the node.</param>
+	/// <param name="path">The node's path.</param>
+	/// <param name="paths">Receives the selected paths.</param>
+	/// <param name="include">Selects the scalar values to record.</param>
+	/// <param name="includeKey">Selects the mapping keys whose value's path to record; null for none.</param>
+	private static void CollectScalars(IParser parser, string path, HashSet<string> paths, Func<Scalar, bool> include, Func<Scalar, bool>? includeKey = null)
 	{
 		switch (parser.Current)
 		{
@@ -694,7 +646,7 @@ public static class YamlSerializer
 				parser.MoveNext();
 				for (int index = 0; !parser.TryConsume<SequenceEnd>(out _); index++)
 				{
-					CollectScalars(parser, path + IndexSegment(index), paths, include);
+					CollectScalars(parser, path + IndexSegment(index), paths, include, includeKey);
 				}
 
 				break;
@@ -703,11 +655,17 @@ public static class YamlSerializer
 				HashSet<string> seen = new(StringComparer.Ordinal);
 				while (!parser.TryConsume<MappingEnd>(out _))
 				{
-					string? key = parser.Current is Scalar keyScalar && !IsPlainMergeKey(keyScalar) ? keyScalar.Value : null;
+					Scalar? keyScalar = parser.Current is Scalar scalar && !IsPlainMergeKey(scalar) ? scalar : null;
 					parser.SkipThisAndNestedEvents();
-					if (key != null && seen.Add(key))
+					if (keyScalar != null && seen.Add(keyScalar.Value))
 					{
-						CollectScalars(parser, path + KeySegment(key), paths, include);
+						string valuePath = path + KeySegment(keyScalar.Value);
+						if (includeKey != null && includeKey(keyScalar))
+						{
+							paths.Add(valuePath);
+						}
+
+						CollectScalars(parser, valuePath, paths, include, includeKey);
 					}
 					else
 					{
