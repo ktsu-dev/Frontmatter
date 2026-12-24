@@ -1,6 +1,7 @@
-## v1.4.10-pre.2 (prerelease)
+## v1.4.10 (patch)
 
-Changes since v1.4.10-pre.1:
+Changes since v1.4.9:
 
-- Bump Polyfill from 12.0.0 to 12.1.0 (dependabot[bot])
+- Share one top-level walk between FindPlainKeys and FindNestedScalars [patch] (Claude)
+- Keep keys a header wrote plain unquoted when it is rewritten [patch] (Claude)
 
