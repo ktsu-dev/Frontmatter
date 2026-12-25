@@ -1,7 +1,6 @@
-## v1.4.10 (patch)
+## v1.4.11-pre.1 (prerelease)
 
-Changes since v1.4.9:
+Changes since v1.4.10:
 
-- Share one top-level walk between FindPlainKeys and FindNestedScalars [patch] (Claude)
-- Keep keys a header wrote plain unquoted when it is rewritten [patch] (Claude)
+- Bump the ktsu group with 11 updates (dependabot[bot])
 
