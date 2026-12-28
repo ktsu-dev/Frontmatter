@@ -1,3 +1,12 @@
+## v1.4.11-pre.2 (prerelease)
+
+Changes since v1.4.11-pre.1:
+
+- Bump ktsu.FuzzySearch from 1.4.8 to 1.6.0 (dependabot[bot])
+- Pin ktsu SDKs to one version (github-actions[bot])
+- Bump Polyfill from 12.1.0 to 12.2.0 (dependabot[bot])
+- Bump the ktsu group with 10 updates (dependabot[bot])
+
 ## v1.4.11-pre.1 (prerelease)
 
 Changes since v1.4.10:
